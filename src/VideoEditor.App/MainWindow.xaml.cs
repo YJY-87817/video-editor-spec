@@ -122,7 +122,7 @@ public partial class MainWindow : Window, IExportView, IImportView
             // 可由命令列直接開啟素材或專案檔。轉成絕對路徑，以 - 開頭的相對路徑才不會被當成選項。
             try
             {
-                // 上次沒有正常關閉時，先問要不要還原；問完才開始自動存檔（否則計時器會先把上次的自動存檔刪掉）。
+                // 上次沒有正常關閉時，先問要不要還原；問完才開始自動存檔（否則新的自動存檔可能蓋掉上次的）。
                 try { await OfferAutoSaveRecoveryAsync(); }
                 finally { StartAutoSave(); }
                 var files = Environment.GetCommandLineArgs().Skip(1).Where(File.Exists).Select(System.IO.Path.GetFullPath).ToList();
@@ -192,8 +192,9 @@ public partial class MainWindow : Window, IExportView, IImportView
     {
         SaveSettings();
         _autoSaveTimer?.Stop();
-        // 正常關閉（已經存了，或選了不儲存）：不需要下次還原。找不到 FFmpeg 時不動，留給下次還原。
-        if (_tools != null) DeleteAutoSave();
+        // 正常關閉（已經存了，或選了不儲存）：不需要下次還原。只刪自己的：還原到一半就關閉、
+        // 找不到 FFmpeg，或是另一個程式寫的，都留給下次還原。
+        _autoSaveFile.DeleteMine();
         if (_restartAfterClose) RestartApplication();
         _export?.Cancel();
         _engine?.Dispose();

@@ -20,6 +20,7 @@ public partial class MainWindow
     private const string ProjectFilter = "影片編輯器專案|*" + ProjectFile.Extension;
 
     private readonly AutoSaveTracker _autoSave = new();
+    private readonly AutoSaveFile _autoSaveFile = new(AutoSaveTracker.DefaultPath);
     private DispatcherTimer? _autoSaveTimer;
     private MediaProbe? _probe;
     // 目前的專案檔；還沒存過時是 null。
@@ -41,7 +42,7 @@ public partial class MainWindow
 
     /// <summary>
     /// 開始每秒檢查一次是否要自動存檔、更新標題。必須在 <see cref="OfferAutoSaveRecoveryAsync"/> 之後：
-    /// 剛開啟時沒有沒存的變更，計時器會把上次留下的自動存檔當成不需要而刪掉，還原就找不到檔案了。
+    /// 還原途中就開始的話，新的自動存檔可能蓋掉還沒還原完的那一份。
     /// </summary>
     private void StartAutoSave()
     {
@@ -67,22 +68,22 @@ public partial class MainWindow
 
     /// <summary>
     /// 每秒一次：更新標題；有沒存的變更、而且 3 秒沒有再改時寫自動存檔（不覆蓋使用者的專案檔）；
-    /// 沒有沒存的變更時刪掉自動存檔，下次開啟才不會問要不要還原。
+    /// 沒有沒存的變更時刪掉自己的自動存檔，下次開啟才不會問要不要還原。
     /// </summary>
     private void OnAutoSaveTick()
     {
         UpdateTitle();
         if (!IsDirty)
         {
-            DeleteAutoSave();
+            _autoSaveFile.DeleteMine();
             return;
         }
         var state = CurrentState();
-        if (!_autoSave.Observe(state)) return;
+        // 自己的自動存檔被另一個程式刪掉時，不等下次修改就補寫，否則這段期間沒有保護。
+        if (!_autoSave.Observe(state) && !_autoSaveFile.WasRemoved) return;
         try
         {
-            var path = AutoSaveTracker.DefaultPath;
-            ProjectSerializer.Save(ProjectSerializer.Create(_timeline, _media.Select(m => m.Info), SelectedRatio, SelectedMode, path, _projectPath), path);
+            _autoSaveFile.Write(ProjectSerializer.Create(_timeline, _media.Select(m => m.Info), SelectedRatio, SelectedMode, _autoSaveFile.Path, _projectPath));
             _autoSave.MarkSaved(state);
         }
         catch (Exception e) when (ExpectedErrors.IsFile(e))
@@ -92,26 +93,42 @@ public partial class MainWindow
         }
     }
 
-    private static void DeleteAutoSave()
+    /// <summary>啟動時發現上次的自動存檔（上次沒有正常關閉）：詢問是否還原。不還原就刪掉；要還原但沒有完成（取消、讀不到）時保留。</summary>
+    private async Task OfferAutoSaveRecoveryAsync()
     {
+        if (!_autoSaveFile.Exists) return;
+        var answer = MessageBox.Show(this, "上次的剪輯沒有存檔就關閉了（可能是程式當掉或電腦關機）。\n\n要還原嗎？", "還原上次的剪輯",
+            MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.Yes);
+        if (answer != MessageBoxResult.Yes)
+        {
+            _autoSaveFile.Discard();
+            return;
+        }
+        var stamp = _autoSaveFile.Stamp();
+        var restored = false;
         try
         {
-            if (File.Exists(AutoSaveTracker.DefaultPath)) File.Delete(AutoSaveTracker.DefaultPath);
+            restored = await LoadProjectAsync(_autoSaveFile.Path, fromAutoSave: true);
         }
-        catch (Exception e) when (ExpectedErrors.IsFile(e))
+        finally
         {
-            Log.Warn("刪除自動存檔失敗", e);
+            if (restored) _autoSaveFile.Adopt(stamp);
+            else KeepUnrestoredAutoSave();
         }
     }
 
-    /// <summary>啟動時發現上次的自動存檔（上次沒有正常關閉）：詢問是否還原。不還原就刪掉。</summary>
-    private async Task OfferAutoSaveRecoveryAsync()
+    /// <summary>還原沒有完成：把自動存檔改名保留，並告訴使用者之後怎麼打開。</summary>
+    private void KeepUnrestoredAutoSave()
     {
-        if (!File.Exists(AutoSaveTracker.DefaultPath)) return;
-        var answer = MessageBox.Show(this, "上次的剪輯沒有存檔就關閉了（可能是程式當掉或電腦關機）。\n\n要還原嗎？", "還原上次的剪輯",
-            MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.Yes);
-        if (answer == MessageBoxResult.Yes) await LoadProjectAsync(AutoSaveTracker.DefaultPath, fromAutoSave: true);
-        else DeleteAutoSave();
+        if (_autoSaveFile.SetAside(DateTime.Now) is not { } kept)
+        {
+            if (_autoSaveFile.Exists)
+                MessageBox.Show(this, $"上次的剪輯沒有還原，也無法另外保留。繼續編輯會蓋掉它，請先自行複製這個檔案：\n{_autoSaveFile.Path}",
+                    "還原上次的剪輯", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        MessageBox.Show(this, $"上次的剪輯沒有還原，檔案保留在：\n{kept}\n\n素材準備好之後，可以用「檔案」選單的「開啟專案」開啟它。",
+            "還原上次的剪輯", MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
     // ---- 檔案選單與快捷鍵 ----
@@ -216,7 +233,7 @@ public partial class MainWindow
         _projectPath = path;
         _settings = _settings with { LastProjectFolder = Path.GetDirectoryName(path) };
         MarkSaved();
-        DeleteAutoSave();
+        _autoSaveFile.DeleteMine();
         ShowStatus($"已儲存專案：{path}", StatusKind.Success);
         return true;
     }
@@ -228,7 +245,7 @@ public partial class MainWindow
         _projectPath = null;
         ReplaceContents([], timeline => timeline.Restore(new TimelineSnapshot([], [])));
         MarkSaved();
-        DeleteAutoSave();
+        _autoSaveFile.DeleteMine();
         ShowStatus("已開新專案");
     }
 
@@ -247,14 +264,15 @@ public partial class MainWindow
     /// <summary>
     /// 開啟專案：讀檔與檢查 → 找素材（找不到的讓使用者重新指定或略過）→ 重新讀取素材資訊 → 換掉素材清單與時間軸。
     /// 從自動存檔還原時，專案檔路徑用自動存檔裡記的原本位置，而且算有沒存的變更。
+    /// 回傳是否已經換成專案的內容（取消或讀不到是 false）。
     /// </summary>
-    private async Task LoadProjectAsync(string path, bool fromAutoSave)
+    private async Task<bool> LoadProjectAsync(string path, bool fromAutoSave)
     {
-        if (_probe is not { } probe || RejectWhileLoading()) return;
+        if (_probe is not { } probe || RejectWhileLoading()) return false;
         _loadingProject = true;
         try
         {
-            await LoadProjectCoreAsync(path, fromAutoSave, probe);
+            return await LoadProjectCoreAsync(path, fromAutoSave, probe);
         }
         finally
         {
@@ -262,19 +280,20 @@ public partial class MainWindow
         }
     }
 
-    private async Task LoadProjectCoreAsync(string path, bool fromAutoSave, MediaProbe probe)
+    private async Task<bool> LoadProjectCoreAsync(string path, bool fromAutoSave, MediaProbe probe)
     {
         var loaded = ProjectSerializer.Load(path);
         if (loaded.File is not { } project)
         {
             MessageBox.Show(this, $"無法開啟專案：\n{loaded.Error}", "開啟失敗", MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
+            return false;
         }
 
         // 相對路徑以原本的專案檔為準（自動存檔放在程式自己的資料夾，相對路徑沒有意義）。
-        var relativeBase = fromAutoSave ? project.SourceProjectPath ?? path : path;
+        // 只有自動存檔（包括還原沒完成、改名保留後再開啟的）會記 SourceProjectPath，一般專案檔是 null。
+        var relativeBase = project.SourceProjectPath ?? path;
         var paths = project.Media.Select(m => ProjectSerializer.ResolveMediaPath(m, relativeBase, File.Exists)).ToList();
-        if (paths.Any(p => p == null) && !AskForMissingMedia(project, paths)) return;
+        if (paths.Any(p => p == null) && !AskForMissingMedia(project, paths)) return false;
 
         var infos = new List<MediaInfo?>();
         var problems = new List<string>();
@@ -315,7 +334,7 @@ public partial class MainWindow
                 MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
         {
             ShowStatus("已取消開啟專案。", StatusKind.Warning);
-            return;
+            return false;
         }
         IReadOnlyList<string> buildProblems = [];
         ReplaceContents(items, timeline => buildProblems = ProjectSerializer.Build(project, infos, timeline));
@@ -323,11 +342,15 @@ public partial class MainWindow
         RatioButton(project.Ratio).IsChecked = true;
         (project.Mode == FitMode.Pad ? ModePad : ModeFill).IsChecked = true;
 
-        _projectPath = fromAutoSave ? project.SourceProjectPath : path;
-        if (fromAutoSave)
+        // 改名保留的自動存檔用「開啟專案」打開時也一樣：之後要存回原本的專案檔，不是存進保留的那一份。
+        // 從沒存過的專案沒有原本的位置，存檔時照常詢問。
+        var recovered = fromAutoSave || project.SourceProjectPath != null || _autoSaveFile.IsKept(path);
+        _projectPath = recovered ? project.SourceProjectPath : path;
+        if (recovered)
         {
             _savedState = null;
-            _autoSave.Reset(CurrentState());
+            // 開啟保留檔時不 Reset，讓它照常自動存檔：現有的自動存檔可能是剛才放棄的另一份剪輯。
+            if (fromAutoSave) _autoSave.Reset(CurrentState());
             UpdateTitle();
         }
         else
@@ -343,6 +366,7 @@ public partial class MainWindow
             MessageBox.Show(this, $"專案已開啟，但有些內容沒辦法載入：\n\n{shown}", "開啟專案", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         ShowStatus(fromAutoSave ? "已還原上次沒有存檔的剪輯" : $"已開啟專案：{Path.GetFileName(path)}", StatusKind.Success);
+        return true;
     }
 
     /// <summary>換掉素材清單與時間軸（開新專案、開啟專案）：清掉選取、入出點、復原紀錄，重新整理畫面。</summary>

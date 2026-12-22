@@ -128,7 +128,7 @@ public partial class MainWindow
 
     /// <summary>
     /// 從素材清單移除選取的素材（不刪除硬碟上的檔案）。時間軸上有用到它的片段時先確認，確定後一併移除這些片段；
-    /// 移除片段算一步，可以用 Ctrl+Z 把片段找回來（素材清單不在復原範圍內，要再匯入一次）。
+    /// 移除片段算一步，可以用 Ctrl+Z 把片段找回來（素材清單不在復原範圍內，復原後由 RelistMissingMedia 把素材加回清單）。
     /// 移除後選取下一個素材（沒有下一個就選上一個）。
     /// </summary>
     private void RemoveSelectedMedia()
