@@ -64,6 +64,46 @@ public class ExportIntegrationTests(TestMedia media)
         Assert.Equal(30, result.FrameRate.Value);
     }
 
+    /// <summary>
+    /// 很多段影格率不同的片段（或長度不是整數格的圖片）連著接：最後一段要出現在時間軸上的位置，不能一段比一段晚。
+    /// </summary>
+    [Theory]
+    [InlineData("25", 0.52, true)]          // 15.6 格：修正前每段多 0.4 格
+    [InlineData("25", 0.52, false)]
+    [InlineData("60", 0.516666667, true)]   // 15.5 格
+    [InlineData("30000/1001", 0.5005, true)]
+    [InlineData("still", 0.52, true)]
+    public async Task ManyClipsOffTheOutputFrameGridDoNotDrift(string kind, double length, bool audio)
+    {
+        const int count = 40;
+        var name = $"drift-{kind.Replace('/', '_')}-{audio}";
+        string? sound = audio ? "sine=f=440:d=2" : null;
+        var first = await media.Probe(media.MakeClip($"{name}-first.mp4", "color=blue:s=160x90:r=30:d=1", sound, "-pix_fmt", "yuv420p"));
+        var last = await media.Probe(media.MakeClip($"{name}-last.mp4", "color=white:s=160x90:r=30:d=1", sound, "-pix_fmt", "yuv420p"));
+        var middle = await media.Probe(kind == "still"
+            ? media.MakeClip($"{name}.png", "color=blue:s=160x90", null, "-c:v", "png", "-frames:v", "1")
+            : media.MakeClip($"{name}-middle.mp4", $"color=blue:s=160x90:r={kind}:d=2", sound, "-pix_fmt", "yuv420p"));
+        var t = new Timeline();
+        t.Append(first, 0, 1);
+        for (var i = 0; i < count; i++) t.Append(middle, 0, length);
+        var white = t.Append(last, 0, 1);
+
+        var result = await media.Export(t, Default, $"{name}-out.mp4");
+
+        var pixels = await ProcessRunner.RunForBytesAsync(media.Tools.Ffmpeg,
+            ["-v", "error", "-i", result.Path, "-vf", "scale=1:1", "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"]);
+        var times = System.Text.Encoding.UTF8.GetString(await ProcessRunner.RunForBytesAsync(media.Tools.Ffprobe,
+                ["-v", "error", "-select_streams", "v:0", "-show_entries", "frame=best_effort_timestamp_time", "-of", "csv=p=0", result.Path]))
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => double.Parse(line.Trim().TrimEnd(','), System.Globalization.CultureInfo.InvariantCulture)).ToList();
+        Assert.Equal(times.Count, pixels.Length);
+        var firstWhite = Array.FindIndex(pixels, p => p > 128);
+        Assert.InRange(times[firstWhite], white.Start - 0.018, white.Start + 0.018); // 半格是 0.0167 秒
+        Assert.InRange(pixels.Length - firstWhite, 29, 30); // 最後一段沒有被截掉
+        // 沒有重複或漏掉的影格。
+        Assert.All(times.Zip(times.Skip(1)), p => Assert.InRange(p.Second - p.First, 0.032, 0.035));
+    }
+
     [Fact]
     public async Task CutStartsAtTheExactFrame()
     {

@@ -100,7 +100,11 @@ public static class ExportPlanner
         // 所以記下已經輸出了幾格，每段空白補到「下一個片段的位置最接近的那一格」，誤差不累積，最多半格。
         var gridRate = reference.EffectiveFrameRate;
         long GridFrame(double seconds) => (long)Math.Round(seconds * gridRate);
-        long framesDone = 0;
+        // 圖片與影格率不同的片段也一樣：格數補到片段結尾最接近的那一格，聲音取同樣的長度。
+        // concat 每段取聲音與畫面中較長的，兩者各自照秒數與格數算的話，每個接點都會晚一點，累積起來結尾會被切掉。
+        // 可變影格率的片段照來源的時間戳記輸出，長度不是整數格，所以這裡是 double。
+        double framesDone = 0;
+        long FramesUntil(double seconds) => (long)Math.Round(GridFrame(seconds) - framesDone);
 
         void AddGap(long frames)
         {
@@ -116,7 +120,7 @@ public static class ExportPlanner
 
         foreach (var clip in clips)
         {
-            var gap = GridFrame(clip.Start) - framesDone;
+            var gap = FramesUntil(clip.Start);
             if (gap >= 1)
             {
                 AddGap(gap);
@@ -129,13 +133,18 @@ public static class ExportPlanner
             var clipFps = fpsFilter;
             var clipFormat = outputFormat;
             var clipTail = "";
+            // 照原始時間戳記輸出的片段維持自己的長度；其他的（圖片、轉換影格率的片段）取整數格。
+            var onGrid = clip.Media.IsStill || !keepTimestamps;
+            var frames = onGrid ? Math.Max(1, FramesUntil(clip.End)) : 0;
+            var audioLength = onGrid ? frames / gridRate : clip.Duration;
+            // fps 濾鏡輸出的格數可能和需要的差一格：不足的以最後一格補上，多的切掉。
+            if (!clip.Media.IsStill && !keepTimestamps) clipFps += $"tpad=stop_mode=clone:stop_duration=1,trim=end_frame={frames},";
             if (clip.Media.IsStill)
             {
                 // 圖片：只讀一次、鋪黑底、縮放裁切、轉色彩都只做一次，最後才用 loop 重複成準確的格數。
                 // 不用 -loop 1 讀入：那樣每一格都重新解碼與縮放，2400 萬像素的照片 5 秒要 30 幾秒（實測），先處理再重複不到 2 秒。
                 // -framerate 讓這一格的時間基準就是輸出影格率，setpts=N 之後每格剛好一格的時間，接在其他片段後面不會錯開。
                 // 不加 -ss：JPEG 加上 -ss 會解不出畫面（見 FrameExtractor.SeekTo）。
-                var frames = Math.Max(1, GridFrame(clip.Duration));
                 args.AddRange(["-framerate", GridRateText(reference), ..Ffmpeg.FfmpegInput.LocalFilesOnly, "-i", clip.Media.Path]);
                 videoSource = $"[{input}:v]{StillFlatten}";
                 audioSource = "";
@@ -169,16 +178,18 @@ public static class ExportPlanner
             if (hasAudio)
             {
                 graph.Add(withAudio
-                    ? $"{audioSource}{AudioFormat},volume={Num(clip.Volume)},apad,atrim=0:{Num(clip.Duration)}[a{label}]"
-                    : $"anullsrc=r={AudioSampleRate}:cl=stereo:d={Num(clip.Duration)}[a{label}]");
+                    ? $"{audioSource}{AudioFormat},volume={Num(clip.Volume)},apad,atrim=0:{Num(audioLength)}[a{label}]"
+                    : $"anullsrc=r={AudioSampleRate}:cl=stereo:d={Num(audioLength)}[a{label}]");
                 concatInputs.Append($"[a{label}]");
             }
 
-            framesDone += Math.Max(1, GridFrame(clip.Duration));
+            framesDone += onGrid ? frames
+                : clip.Media.IsVariableFrameRate ? clip.Duration * gridRate
+                : Math.Max(1, GridFrame(clip.Duration));
         }
 
         // 配樂比影片長時，以黑畫面補到時間軸結束。
-        if (GridFrame(duration) - framesDone >= 1) AddGap(GridFrame(duration) - framesDone);
+        if (FramesUntil(duration) is >= 1 and var rest) AddGap(rest);
 
         var hasMusic = timeline.MusicClips.Count > 0;
         var concatAudio = hasMusic ? "acat" : "aout";
