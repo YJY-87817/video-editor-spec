@@ -565,6 +565,14 @@ public sealed partial class TimelineView : FrameworkElement
         ReleaseMouseCapture();
     }
 
+    /// <summary>片段正在移動或修剪時，當成放開滑鼠：停在目前的位置，並照常通知。拖曳播放頭不受影響。</summary>
+    public void FinishClipDrag()
+    {
+        if (_dragClip == null) return;
+        EndDrag();
+        ReleaseMouseCapture();
+    }
+
     /// <summary>
     /// 拖曳到一半失去滑鼠（切換視窗、跳出對話框）時，不會收到放開按鍵的事件。
     /// 在這裡結束拖曳，否則之後滑鼠只要經過時間軸，片段或播放頭就會跟著游標移動。

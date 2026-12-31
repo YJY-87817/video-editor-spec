@@ -114,7 +114,7 @@ public partial class MainWindow
     private void ChangeTransform(string label, Func<FrameTransform, FrameTransform> change)
     {
         if (TimelineView.SelectedClip is not { Track: TrackKind.Video } clip) return;
-        var before = _history.Capture();
+        var before = CaptureBeforeEdit();
         var followUp = _editor.ChangeTransform(clip, change, IsTimelinePreview, TimelineView.Playhead);
         _history.Commit(before, label);
         UpdateTransformControls(clip);
@@ -138,7 +138,7 @@ public partial class MainWindow
     {
         if (_reverseGuard.Active || TimelineView.SelectedClip is not { Track: TrackKind.Video } clip) return;
         _engine?.Pause();
-        var before = _history.Capture();
+        var before = CaptureBeforeEdit();
         var reversed = ReverseCheck.IsChecked == true;
         _timeline.SetReversed(clip, reversed);
         _history.Commit(before, reversed ? "倒放" : "取消倒放");
@@ -148,7 +148,7 @@ public partial class MainWindow
     private void OnVolumeChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (_volumeGuard.Active || TimelineView.SelectedClip is not { } clip) return;
-        var before = _history.Capture();
+        var before = CaptureBeforeEdit();
         clip.Volume = TimelineEditor.VolumeFromPercent(e.NewValue);
         // 拖曳滑桿時每一點移動都會進來，同一個片段連續調整併成一步。
         _history.Commit(before, "調整音量", $"volume:{clip.Id}");
@@ -211,7 +211,7 @@ public partial class MainWindow
     private void SwapSelected(int direction)
     {
         if (TimelineView.SelectedClip is not { } clip) return;
-        var before = _history.Capture();
+        var before = CaptureBeforeEdit();
         if (!_timeline.Swap(clip, direction)) return;
         _history.Commit(before, "調整順序");
         OnClipsChanged();
@@ -222,7 +222,7 @@ public partial class MainWindow
     private void DeleteSelectedClip()
     {
         if (TimelineView.SelectedClip is not { } clip) return;
-        var before = _history.Capture();
+        var before = CaptureBeforeEdit();
         _timeline.Remove(clip);
         _history.Commit(before, "刪除片段");
         TimelineView.Select(null);
@@ -244,7 +244,7 @@ public partial class MainWindow
     /// <summary>在播放頭分割選取的片段，成功後選取右段。不能分割時在狀態列說明原因。</summary>
     private void SplitSelectedClip()
     {
-        var before = _history.Capture();
+        var before = CaptureBeforeEdit();
         var result = _editor.Split(TimelineView.SelectedClip, TimelineView.Playhead, IsTimelinePreview);
         _history.Commit(before, "分割片段");
         if (result.Clip == null)

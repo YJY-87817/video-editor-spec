@@ -121,7 +121,7 @@ public partial class MainWindow
 
     private void ResetFraming(TimelineClip clip)
     {
-        var before = _history.Capture();
+        var before = CaptureBeforeEdit();
         ApplyFraming(clip, ClipFraming.Default);
         _history.Commit(before, "重設畫面位置");
     }
@@ -206,7 +206,7 @@ public partial class MainWindow
         if (_framingClip is not { } clip || FramingSizes(clip) is not { } sizes) return;
         e.Handled = true;
         TimelineView.Select(clip);
-        var before = _history.Capture();
+        var before = CaptureBeforeEdit();
         ApplyFraming(clip, clip.Framing.ZoomBy(Math.Pow(WheelZoomStep, e.Delta / 120.0), sizes.Source, sizes.Output));
         // 連續滾動併成一步。
         _history.Commit(before, "縮放畫面位置", $"framing-zoom:{clip.Id}");

@@ -402,6 +402,8 @@ public partial class MainWindow
     /// <summary>換掉素材清單與時間軸（開新專案、開啟專案）：清掉選取、入出點、復原紀錄，重新整理畫面。</summary>
     private void ReplaceContents(IReadOnlyList<MediaItem> items, Action<Timeline> fillTimeline)
     {
+        // 拖曳中的片段不能留到新的內容裡，放開滑鼠時會把舊的片段記進復原紀錄。
+        FinishDrags();
         TimelineView.Select(null);
         _points.Clear();
         _media.Clear();

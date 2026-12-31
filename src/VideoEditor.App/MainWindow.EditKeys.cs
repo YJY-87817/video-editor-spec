@@ -77,7 +77,7 @@ public partial class MainWindow
     {
         if (TimelineView.SelectedClip is not { } clip) return;
         _engine?.Pause();
-        var before = _history.Capture();
+        var before = CaptureBeforeEdit();
         var moved = _timeline.RemoveAndClose(clip);
         _history.Commit(before, "刪除並補齊");
         TimelineView.Select(null);
