@@ -296,7 +296,12 @@ public sealed class PreviewEngine : IDisposable
         });
         _videoClip = null;
         _musicClip = null;
-        _proxyWait = null;
+        if (_proxyWait != null)
+        {
+            // 等到一半就停下（暫停、移動播放頭、編輯時間軸）：「正在準備倒放預覽…」也要收掉，否則會一直留在狀態列。
+            _proxyWait = null;
+            Status?.Invoke("");
+        }
         PlaybackRate = 1;
         PlayingChanged?.Invoke();
     }
@@ -356,7 +361,9 @@ public sealed class PreviewEngine : IDisposable
         }
 
         UpdateVideo(position);
-        UpdateMusic(position);
+        // 還在等倒放預覽檔時不開始配樂：UpdateVideo 剛暫停了配樂，這裡再開始播的話，配樂會比畫面先跑。
+        // 預覽檔好了之後，Tick 會再走到這裡，配樂才和畫面一起開始。
+        if (_proxyWait == null) UpdateMusic(position);
         if (_waitingForFirstFrame) position = _clockBase;
         else position = FollowVideoClock(position);
 

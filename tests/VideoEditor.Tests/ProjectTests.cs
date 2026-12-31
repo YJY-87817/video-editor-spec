@@ -145,6 +145,35 @@ public sealed class ProjectTests : IDisposable
     }
 
     [Fact]
+    public void OpenChangesTellWhatTheProjectFileWouldLose()
+    {
+        var a = Video("a.mp4");
+        // 全部找到：沒有差別。
+        Assert.Equal(new ProjectOpenChanges(false, false), ProjectOpenChanges.Compare(["a.mp4"], ["a.mp4"], [a], skippedClips: false));
+        // 重新指定位置：要存檔才記得住。
+        Assert.Equal(new ProjectOpenChanges(false, true), ProjectOpenChanges.Compare([null], ["a.mp4"], [a], skippedClips: false));
+        // 略過素材（即使沒有片段用到它）、讀不到素材、略過片段：直接存回去會遺失內容。
+        Assert.Equal(new ProjectOpenChanges(true, false), ProjectOpenChanges.Compare(["a.mp4", null], ["a.mp4", null], [a, null], skippedClips: false));
+        Assert.Equal(new ProjectOpenChanges(true, false), ProjectOpenChanges.Compare(["a.mp4"], ["a.mp4"], [null], skippedClips: false));
+        Assert.Equal(new ProjectOpenChanges(true, false), ProjectOpenChanges.Compare(["a.mp4"], ["a.mp4"], [a], skippedClips: true));
+        // 重新指定了一個、略過另一個。
+        Assert.Equal(new ProjectOpenChanges(true, true), ProjectOpenChanges.Compare([null, null], ["a.mp4", null], [a, null], skippedClips: true));
+    }
+
+    [Fact]
+    public void AutoSaveRemembersThatTheOriginalProjectHasMoreContent()
+    {
+        var (timeline, a, b, song, _) = Sample();
+        var path = In("autosave.vedit");
+        ProjectSerializer.Save(ProjectSerializer.Create(timeline, [a, b, song], AspectRatio.Original, FitMode.Fill, path, In("trip.vedit"), sourceIncomplete: true), path);
+        Assert.True(ProjectSerializer.Load(path).File!.SourceIncomplete);
+
+        // 之前的版本存的檔案沒有這一項。
+        File.WriteAllText(path, "{\"Version\":1}");
+        Assert.False(ProjectSerializer.Load(path).File!.SourceIncomplete);
+    }
+
+    [Fact]
     public void BuildSkipsOverlappingClips()
     {
         var media = Video(In("a.mp4"));

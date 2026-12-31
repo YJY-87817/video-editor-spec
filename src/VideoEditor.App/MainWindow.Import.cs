@@ -142,7 +142,7 @@ public partial class MainWindow
                 "移除素材", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
             if (answer != MessageBoxResult.Yes) return;
             _engine?.Pause();
-            var before = _history.Capture();
+            var before = CaptureBeforeEdit();
             foreach (var clip in clips) _timeline.Remove(clip);
             _history.Commit(before, $"移除素材 {item.Info.FileName} 的片段");
             if (TimelineView.SelectedClip is { } selected && clips.Contains(selected)) TimelineView.Select(null);

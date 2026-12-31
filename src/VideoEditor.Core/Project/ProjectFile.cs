@@ -23,6 +23,8 @@ public sealed record ProjectFile
     public FitMode Mode { get; init; } = FitMode.Fill;
     /// <summary>只用於自動存檔：這份剪輯原本對應的專案檔（還原後存檔時存回這裡）。</summary>
     public string? SourceProjectPath { get; init; }
+    /// <summary>只用於自動存檔：這份剪輯比原本的專案檔少了沒載入的內容，還原後存回原檔前仍要先問。舊的檔案沒有這一項，視為 false。</summary>
+    public bool SourceIncomplete { get; init; }
 }
 
 /// <summary>素材的位置：絕對路徑，以及相對於專案檔資料夾的路徑（整個資料夾搬家後還找得到；不同磁碟時為 null）。</summary>
@@ -34,6 +36,21 @@ public sealed record ProjectClip(int Media, double SourceIn, double SourceOut, d
 
 /// <summary>讀取專案檔的結果：成功時 <see cref="File"/> 有值，失敗時 <see cref="Error"/> 是給人看的說明。</summary>
 public sealed record ProjectLoadResult(ProjectFile? File, string? Error);
+
+/// <summary>
+/// 開啟專案後，畫面上的內容和專案檔差在哪裡。
+/// <see cref="Incomplete"/>：有素材或片段沒有載入，直接存回原檔會永久失去它們，存檔前要先問。
+/// <see cref="Relocated"/>：使用者重新指定了素材的位置，還沒寫進專案檔，算有沒存的變更。
+/// </summary>
+public sealed record ProjectOpenChanges(bool Incomplete, bool Relocated)
+{
+    /// <param name="found">自動找到的素材位置（找不到的是 null），和 <see cref="ProjectFile.Media"/> 一一對應。</param>
+    /// <param name="chosen">使用者重新指定或略過之後的位置。</param>
+    /// <param name="media">讀到的素材資訊；略過或讀不到的是 null。</param>
+    /// <param name="skippedClips"><see cref="ProjectSerializer.Build"/> 是否略過了片段。</param>
+    public static ProjectOpenChanges Compare(IReadOnlyList<string?> found, IReadOnlyList<string?> chosen, IReadOnlyList<MediaInfo?> media, bool skippedClips) =>
+        new(skippedClips || media.Any(m => m == null), found.Zip(chosen).Any(p => p.First == null && p.Second != null));
+}
 
 /// <summary>專案檔與時間軸之間的轉換、存檔與讀檔。讀檔不丟出例外，內容不合理時回傳說明。</summary>
 public static class ProjectSerializer
@@ -48,7 +65,7 @@ public static class ProjectSerializer
     /// 由目前的狀態建立專案檔。素材清單依 <paramref name="media"/> 的順序，時間軸上用到、但不在清單裡的素材接在後面。
     /// </summary>
     public static ProjectFile Create(Timeline timeline, IEnumerable<MediaInfo> media, AspectRatio ratio, FitMode mode, string projectPath,
-        string? sourceProjectPath = null)
+        string? sourceProjectPath = null, bool sourceIncomplete = false)
     {
         var list = media.Concat(timeline.AllClips.Select(c => c.Media)).Distinct().ToList();
         var index = list.Select((m, i) => (m, i)).ToDictionary(p => p.m, p => p.i);
@@ -63,6 +80,7 @@ public static class ProjectSerializer
             Ratio = ratio,
             Mode = mode,
             SourceProjectPath = sourceProjectPath,
+            SourceIncomplete = sourceIncomplete,
         };
     }
 

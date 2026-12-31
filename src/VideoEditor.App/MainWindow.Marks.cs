@@ -77,7 +77,7 @@ public partial class MainWindow
     private void OnAddToTimeline(object sender, RoutedEventArgs e)
     {
         if (_selectedMedia == null) return;
-        var before = _history.Capture();
+        var before = CaptureBeforeEdit();
         var result = _editor.Add(_selectedMedia.Info, _points);
         if (result.Clip == null)
         {

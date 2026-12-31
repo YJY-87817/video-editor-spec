@@ -24,6 +24,25 @@ public partial class MainWindow
         _timelineDragBefore = null;
     }
 
+    /// <summary>
+    /// 拖曳途中（滑鼠還按著）用鍵盤或滾輪做別的編輯時，先把拖曳結束並記成一步，和放開滑鼠一樣。
+    /// 不先結束的話，拖曳會在那個編輯之後才記錄，復原的順序就反了，還會回到拖曳途中的位置。
+    /// </summary>
+    private void FinishDrags()
+    {
+        TimelineView.FinishClipDrag();
+        if (_framingDrag == FramingDragKind.None) return;
+        EndFramingDrag();
+        PreviewCanvas.ReleaseMouseCapture();
+    }
+
+    /// <summary>每個編輯操作在修改前呼叫：結束進行中的拖曳，再記下時間軸的樣子。拖曳本身開始時直接用 <c>_history.Capture</c>。</summary>
+    private TimelineSnapshot CaptureBeforeEdit()
+    {
+        FinishDrags();
+        return _history.Capture();
+    }
+
     private void OnUndoClick(object sender, RoutedEventArgs e) => StepHistory(redo: false);
     private void OnRedoClick(object sender, RoutedEventArgs e) => StepHistory(redo: true);
 

@@ -28,6 +28,11 @@ public partial class MainWindow
     // 存檔（或開啟、開新專案）時的狀態；和現在不同就是有沒存的變更。null 表示一定有（例如從自動存檔還原）。
     private ProjectState? _savedState;
 
+    // 開啟專案時有素材或片段沒有載入，而且還沒存過：直接存回原檔會永久失去它們，存檔前要先問。
+    private bool _projectIncomplete;
+    // 最近一次開啟的檔案本身有內容沒載入（還原時據此決定要不要保留那份自動存檔）。
+    private bool _openSkippedContent;
+
     private ProjectState CurrentState() =>
         new(_timeline.Capture(), SelectedRatio, SelectedMode, [.. _media.Select(m => m.Info.Path)]);
 
@@ -83,7 +88,7 @@ public partial class MainWindow
         if (!_autoSave.Observe(state) && !_autoSaveFile.WasRemoved) return;
         try
         {
-            _autoSaveFile.Write(ProjectSerializer.Create(_timeline, _media.Select(m => m.Info), SelectedRatio, SelectedMode, _autoSaveFile.Path, _projectPath));
+            _autoSaveFile.Write(ProjectSerializer.Create(_timeline, _media.Select(m => m.Info), SelectedRatio, SelectedMode, _autoSaveFile.Path, _projectPath, _projectIncomplete));
             _autoSave.MarkSaved(state);
         }
         catch (Exception e) when (ExpectedErrors.IsFile(e))
@@ -112,22 +117,26 @@ public partial class MainWindow
         }
         finally
         {
-            if (restored) _autoSaveFile.Adopt(stamp);
-            else KeepUnrestoredAutoSave();
+            // 有內容沒載入時，那一份是唯一還有它們的檔案，改名保留，不能當成已還原而刪掉。
+            if (restored && !_openSkippedContent) _autoSaveFile.Adopt(stamp);
+            else KeepUnrestoredAutoSave(partly: restored);
         }
     }
 
     /// <summary>還原沒有完成：把自動存檔改名保留，並告訴使用者之後怎麼打開。</summary>
-    private void KeepUnrestoredAutoSave()
+    private void KeepUnrestoredAutoSave(bool partly)
     {
+        var what = partly ? "上次的剪輯只還原了一部分" : "上次的剪輯沒有還原";
         if (_autoSaveFile.SetAside(DateTime.Now) is not { } kept)
         {
+            // 完整的那一份還在原位：等使用者真的修改才寫新的自動存檔，讓他來得及先複製。
+            if (partly) _autoSave.Reset(CurrentState());
             if (_autoSaveFile.Exists)
-                MessageBox.Show(this, $"上次的剪輯沒有還原，也無法另外保留。繼續編輯會蓋掉它，請先自行複製這個檔案：\n{_autoSaveFile.Path}",
+                MessageBox.Show(this, $"{what}，也無法另外保留。繼續編輯會蓋掉它，請先自行複製這個檔案：\n{_autoSaveFile.Path}",
                     "還原上次的剪輯", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
-        MessageBox.Show(this, $"上次的剪輯沒有還原，檔案保留在：\n{kept}\n\n素材準備好之後，可以用「檔案」選單的「開啟專案」開啟它。",
+        MessageBox.Show(this, $"{what}，{(partly ? "完整的" : "")}檔案保留在：\n{kept}\n\n素材準備好之後，可以用「檔案」選單的「開啟專案」開啟它。",
             "還原上次的剪輯", MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
@@ -206,6 +215,13 @@ public partial class MainWindow
     {
         if (_tools == null || RejectWhileLoading()) return false;
         var path = _projectPath;
+        if (!saveAs && path != null && _projectIncomplete)
+        {
+            var answer = MessageBox.Show(this, $"開啟這個專案時有些內容沒有載入。直接儲存會覆蓋原本的專案檔，沒載入的素材與片段會永久消失：\n{path}\n\n要另存成新的專案檔嗎？\n\n是：另存新檔，保留原本的專案檔\n否：直接覆蓋\n取消：不儲存",
+                "儲存專案", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning, MessageBoxResult.Yes);
+            if (answer is not (MessageBoxResult.Yes or MessageBoxResult.No)) return false;
+            saveAs = answer == MessageBoxResult.Yes;
+        }
         if (saveAs || path == null)
         {
             var first = _timeline.VideoClips.FirstOrDefault()?.Media.Path ?? _media.FirstOrDefault()?.Info.Path;
@@ -213,7 +229,8 @@ public partial class MainWindow
             {
                 Filter = ProjectFilter,
                 DefaultExt = ProjectFile.Extension,
-                FileName = _projectPath != null ? Path.GetFileName(_projectPath)
+                // 內容不完整時預設用另一個檔名，按 Enter 才不會又選到原本的專案檔。
+                FileName = _projectPath != null ? Path.GetFileNameWithoutExtension(_projectPath) + (_projectIncomplete ? "-部分內容" : "") + ProjectFile.Extension
                     : first != null ? Path.GetFileNameWithoutExtension(first) + ProjectFile.Extension : "未命名專案" + ProjectFile.Extension,
                 InitialDirectory = ExistingFolder(_settings.LastProjectFolder) ?? ExistingFolder(first == null ? null : Path.GetDirectoryName(first)) ?? "",
             };
@@ -231,6 +248,7 @@ public partial class MainWindow
             return false;
         }
         _projectPath = path;
+        _projectIncomplete = false;
         _settings = _settings with { LastProjectFolder = Path.GetDirectoryName(path) };
         MarkSaved();
         _autoSaveFile.DeleteMine();
@@ -243,6 +261,7 @@ public partial class MainWindow
         if (_tools == null || RejectWhileLoading() || !ConfirmSaveChanges()) return;
         _engine?.Pause();
         _projectPath = null;
+        _projectIncomplete = false;
         ReplaceContents([], timeline => timeline.Restore(new TimelineSnapshot([], [])));
         MarkSaved();
         _autoSaveFile.DeleteMine();
@@ -293,6 +312,7 @@ public partial class MainWindow
         // 只有自動存檔（包括還原沒完成、改名保留後再開啟的）會記 SourceProjectPath，一般專案檔是 null。
         var relativeBase = project.SourceProjectPath ?? path;
         var paths = project.Media.Select(m => ProjectSerializer.ResolveMediaPath(m, relativeBase, File.Exists)).ToList();
+        var found = paths.ToList();
         if (paths.Any(p => p == null) && !AskForMissingMedia(project, paths)) return false;
 
         var infos = new List<MediaInfo?>();
@@ -339,6 +359,9 @@ public partial class MainWindow
         IReadOnlyList<string> buildProblems = [];
         ReplaceContents(items, timeline => buildProblems = ProjectSerializer.Build(project, infos, timeline));
         problems.AddRange(buildProblems);
+        var changes = ProjectOpenChanges.Compare(found, paths, infos, skippedClips: buildProblems.Count > 0);
+        _openSkippedContent = changes.Incomplete;
+        _projectIncomplete = changes.Incomplete || project.SourceIncomplete;
         RatioButton(project.Ratio).IsChecked = true;
         (project.Mode == FitMode.Pad ? ModePad : ModeFill).IsChecked = true;
 
@@ -350,13 +373,20 @@ public partial class MainWindow
         {
             _savedState = null;
             // 開啟保留檔時不 Reset，讓它照常自動存檔：現有的自動存檔可能是剛才放棄的另一份剪輯。
-            if (fromAutoSave) _autoSave.Reset(CurrentState());
+            // 還原不完整時原本那份會改名保留，也要另外寫一份新的。
+            if (fromAutoSave && !_openSkippedContent) _autoSave.Reset(CurrentState());
             UpdateTitle();
         }
         else
         {
             _settings = _settings with { LastProjectFolder = Path.GetDirectoryName(path) };
             MarkSaved();
+            // 重新指定的素材位置還沒寫進專案檔：算有沒存的變更，關閉前才會提醒，下次開啟不必再找一次。
+            if (changes.Relocated)
+            {
+                _savedState = null;
+                UpdateTitle();
+            }
         }
         if (_timeline.AllClips.Any()) SwitchToTimelinePreview();
 
@@ -372,6 +402,8 @@ public partial class MainWindow
     /// <summary>換掉素材清單與時間軸（開新專案、開啟專案）：清掉選取、入出點、復原紀錄，重新整理畫面。</summary>
     private void ReplaceContents(IReadOnlyList<MediaItem> items, Action<Timeline> fillTimeline)
     {
+        // 拖曳中的片段不能留到新的內容裡，放開滑鼠時會把舊的片段記進復原紀錄。
+        FinishDrags();
         TimelineView.Select(null);
         _points.Clear();
         _media.Clear();

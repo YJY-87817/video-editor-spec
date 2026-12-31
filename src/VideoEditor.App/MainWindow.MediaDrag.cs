@@ -49,7 +49,7 @@ public partial class MainWindow
         // 入出點只屬於選取中（正在預覽）的素材；拖別的素材時整段加入。
         var points = item != null && item == _selectedMedia ? _points : new InOutPoints();
         _engine?.Pause();
-        var before = _history.Capture();
+        var before = CaptureBeforeEdit();
         var result = _editor.AddAt(media, points, time);
         if (result.Clip == null)
         {
@@ -81,7 +81,7 @@ public partial class MainWindow
         var items = files.Select(FindMedia).OfType<MediaItem>().Distinct().ToList();
         if (items.Count == 0) return;
         _engine?.Pause();
-        var before = _history.Capture();
+        var before = CaptureBeforeEdit();
         var next = new Dictionary<TrackKind, double>();
         TimelineClip? last = null;
         var added = 0;
